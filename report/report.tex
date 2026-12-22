@@ -1,0 +1,274 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx,booktabs,array,caption}
+\usepackage{enumitem}
+\usepackage[section]{placeins}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlist{nosep}
+\newcommand{\head}[1]{\textbf{#1}\enspace}
+\newcommand{\FNU}{\mathbf{F}_{\mathrm{NU}}}
+\makeatletter\newcommand{\rows}[1]{\@@input #1 }\makeatother % \input breaks booktabs rules
+\newcommand{\resultcols}{\multicolumn{2}{c}{Whole image} & \multicolumn{2}{c}{Brain only}}
+
+\title{\Large\bfseries Radial MRI from Bloch Simulation to Reconstruction:\\
+Density Compensation, Gridding and Compressed Sensing\\[4pt]
+\normalsize\normalfont Project Report}
+\author{\small Medical Imaging I (SBE 4120 / SBEG 473), Fall 2026 -- MRI/MRS Simulation Framework\\
+\small\textbf{Team 15:} Mohamed Khaled, Mohamed Ahmed Gad, Mahmoud Mohamed, Mohamed Hamdy}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section*{Abstract}
+We built a simulation framework for radial MRI from open-source packages: PyPulseq designs a radial
+gradient-echo (GRE) sequence, MRzero simulates it with the Bloch equations on a numerical brain, and SigPy
+reconstructs the data. Images are compared with a Cartesian GRE simulated by the same pipeline.
+At the Nyquist number of spokes, density compensation lowers NRMSE from 0.53 to 0.14 (ramp) and 0.16
+(Pipe--Menon). At $4\times$ undersampling, wavelet compressed sensing (CS) reaches NRMSE 0.060 against 0.180 for
+gridding. A control without the wavelet term reaches 0.084, so most of that gain comes from solving the
+inverse problem iteratively, and the rest from sparsity. Inside the brain the differences are much smaller
+(0.052 against 0.058).
+
+\section{Introduction}
+Sequences and reconstructions are commonly tested in simulation before they are run on a scanner.
+Radial sampling \cite{lauterbur} is fast and motion-robust, but its samples do not lie on a Cartesian grid: the data
+need density compensation (DCF) and gridding before the FFT, and undersampling causes streaks that
+compressed sensing can reduce \cite{lustig}. We ask how much the DCF matters on Bloch-simulated radial data, and how
+much CS improves on gridding as spokes are removed.
+
+\begin{itemize}
+\item[\textbf{O1}] Simulate a radial GRE acquisition with existing Bloch-based tools.
+\item[\textbf{O2}] Compare no DCF, ramp DCF and Pipe--Menon DCF in gridding reconstruction (experiment E1).
+\item[\textbf{O3}] Compare gridding and CS at $2\times$ and $4\times$ undersampling (experiment E2).
+\end{itemize}
+
+\section{Theory}
+\head{Signal.} Magnetisation follows the Bloch equation \cite{bloch}. During readout each sample is a Fourier sample of
+the object at $\mathbf{k}(t)=\bar\gamma\int\mathbf{G}\,dt$, weighted by relaxation and off-resonance.
+
+\head{Radial sampling.} For an $N\times N$ image, Nyquist sampling with diametral spokes needs $N_s\ge\frac{\pi}{2}N$ spokes.
+
+\head{Density compensation.} Radial sample density is $\propto 1/|\mathbf{k}|$, so unweighted reconstruction blurs the image. A
+sample at radius $k$ owns an area $\pi k\,\Delta k/N_s$, which gives the ramp $w\propto|\mathbf{k}|$. The $N_s$ samples at $k=0$ share a disc
+of radius $\Delta k/2$, or $\pi\Delta k^2/(4N_s)$ each, so their weight is the ramp evaluated at $\Delta k/4$. The iterative Pipe--Menon
+method \cite{pipe} instead repeats $w\leftarrow w/|G^HG\,w|$, with $G$ a gridding operator.
+
+\head{Gridding.} $\hat m=\FNU^H(\mathbf w\odot\mathbf s)$: weighted samples are convolved onto a grid with a Kaiser--Bessel kernel \cite{jackson} and
+inverse Fourier transformed.
+
+\head{Compressed sensing.} $\hat m=\arg\min_m\frac12\|\FNU m-\mathbf s\|_2^2+\lambda\|\Psi m\|_1$, with $\Psi$ a wavelet transform.
+
+\head{Metrics.} $\mathrm{NRMSE}=\|a\hat m-m_{\mathrm{ref}}\|_2/\|m_{\mathrm{ref}}\|_2$, with $a$ the best-fit scalar, and SSIM, both on magnitude images.
+
+\section{Methods}
+\subsection{Data generation}
+Both sequences are adapted from the PyPulseq \cite{pypulseq} examples \texttt{write\_radial\_gre.py} and \texttt{write\_gre.py}. They share the
+excitation pulse, readout gradient, spoilers and RF phase cycling, so they differ only in the trajectory (Fig.~\ref{fig:seq}).
+Both pass PyPulseq's timing check. MRzero \cite{mrzero,pdg} simulates them on its default numerical brain, scaled to the
+matrix size (Fig.~\ref{fig:phantom}). The radial sequence is simulated once at the Nyquist number of spokes, and the $2\times$ and $4\times$ sets keep
+every 2nd and 4th spoke.
+
+\begin{table}[h]
+\centering\small
+\caption{Acquisition parameters. The main experiment is $64\times64$; $128\times128$ is a repeat.}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Parameter & Value & Comment\\\midrule
+FOV, matrix & 256 mm, $64\times64$ ($128\times128$) & 4 mm (2 mm) pixels\\
+Spokes & 100, 50, 25 (200, 100, 50) & uniform over $\pi$, nested\\
+Flip angle, TE, TR & $10^\circ$, 8 ms, 20 ms & same in both sequences\\
+Readout & 1.28 ms & same in both sequences\\
+Hardware limits & 28 mT/m, 120 T/m/s & PyPulseq example defaults\\
+Dummy TRs & 250 & \textbf{changed} from the example's 20, see Section~\ref{sec:steady}\\
+Phantom & MRzero numerical brain, 200 mm & own $T_1$, $T_2$, PD, $B_0$ and $B_1$ maps\\
+CS & db4 wavelet, 300 iterations & $\lambda/\lambda_{\max}\in\{10^{-7},10^{-6},10^{-5},10^{-4},10^{-3}\}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=.82\linewidth]{../results/64/sequences.png}
+\caption{One TR of each sequence. The two differ only in how $G_x$ and $G_y$ are used.}
+\label{fig:seq}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=.86\linewidth]{../results/64/phantom.png}\\[4pt]
+\includegraphics[width=.86\linewidth]{../results/64/trajectory.png}
+\caption{Phantom maps (top) and simulated trajectories (bottom).}
+\label{fig:phantom}
+\end{figure}
+
+\subsection{Reconstruction and evaluation}
+The reference is the inverse FFT of the Cartesian data. Radial images use SigPy \cite{sigpy}: \texttt{nufft\_adjoint} for gridding,
+\texttt{pipe\_menon\_dcf} with default settings, and \texttt{L1WaveletRecon} with a sensitivity map of ones. The trajectory is the one
+returned by the simulator, rescaled to cycles per FOV. Orientation was checked once, by comparing all eight flips and
+rotations with the reference; none was needed.
+
+$\lambda$ is given relative to $\lambda_{\max}$, the value above which the CS image is zero, and the value with the lowest NRMSE is
+reported. Gridding in E2 uses the ramp DCF, chosen before the results were seen. We added three things to the
+proposed evaluation:
+\begin{itemize}
+\item \textbf{Brain-only metrics}, computed where the phantom has signal, because errors in the empty background dominate the whole-image values.
+\item \textbf{A least-squares control}: the CS solver with $\lambda=0$. It separates the benefit of iterative inversion from that of sparsity.
+\item \textbf{A resolution limit}: the reference with its $k$-space corners removed. Spokes never sample the corners, so this is roughly the best a radial image can do without prior knowledge.
+\end{itemize}
+
+\subsection{Reaching steady state}\label{sec:steady}
+With the example's 20 dummy TRs, the $k=0$ signal fell by 34\,\% during the radial scan. CSF ($T_1$ up to 4.3~s) approaches
+steady state with an effective time constant of about 1~s, or 50 TRs, so each spoke angle saw a different contrast. This
+shaded the images and masked the effects under study: ramp gridding scored NRMSE 0.166 instead of 0.135, and CS
+at 25 spokes 0.144 instead of 0.060. With 250 dummy TRs in both sequences the drift is 0.15\,\%, and the radial data
+agree with values predicted from the Cartesian image to 0.5\,\%.
+
+\section{Results}
+\subsection{E1: density compensation}
+\begin{figure}[h]
+\centering
+\includegraphics[width=.95\linewidth]{../results/64/e1_dcf.png}
+\caption{E1, 100 spokes. Top: images scaled to the reference. Bottom: absolute error.}
+\label{fig:e1}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{E1 at the Nyquist number of spokes.}
+\label{tab:e1}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \resultcols\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+DCF & NRMSE & SSIM & NRMSE & SSIM\\\midrule
+\multicolumn{5}{@{}l}{\textit{$64\times64$, 100 spokes}}\\
+\rows{tables/e1_64.tex}
+\midrule
+\multicolumn{5}{@{}l}{\textit{$128\times128$, 200 spokes}}\\
+\rows{tables/e1_128.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Without a DCF the image is strongly blurred and the ventricles disappear (Fig.~\ref{fig:e1}). Both DCFs restore the anatomy.
+Inside the brain the ramp (NRMSE 0.030) comes close to the resolution limit (0.024).
+
+Two errors remain. The bright ring in the corners lies outside the circular FOV that radial sampling supports, and
+it holds 91\,\% of the squared error of the ramp image. It comes from sampling the spokes at exactly one point per
+$1/\mathrm{FOV}$. Pipe--Menon also leaves a fairly uniform background offset of about 11\,\% of the image maximum, which lowers its
+SSIM.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=.5\linewidth]{../results/64/dcf.png}
+\caption{DCF along one spoke. Pipe--Menon reproduces the ramp except near the ends of the spoke.}
+\label{fig:dcf}
+\end{figure}
+
+The two DCFs are nearly the same along most of the spoke (Fig.~\ref{fig:dcf}). Pipe--Menon has not converged at SigPy's default
+of 30 iterations: with 100 iterations its NRMSE falls from 0.162 to 0.132, level with the ramp, and rises again to
+0.162 at 300, while the brain-only value keeps improving (0.046, 0.035, 0.030).
+
+\subsection{E2: undersampling}
+\begin{figure}[t]
+\centering
+\includegraphics[width=.8\linewidth]{../results/64/e2_undersampling.png}
+\caption{E2 at $64\times64$: gridding with ramp DCF, and CS, at 100, 50 and 25 spokes.}
+\label{fig:e2}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{E2 at $64\times64$. The $\lambda$ column gives the selected $\lambda/\lambda_{\max}$.}
+\label{tab:e2}
+\begin{tabular}{@{}rlccccc@{}}
+\toprule
+& & & \resultcols\\
+\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Spokes & Method & $\lambda$ & NRMSE & SSIM & NRMSE & SSIM\\\midrule
+\rows{tables/e2_64.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{E2 at $128\times128$.}
+\label{tab:e2big}
+\begin{tabular}{@{}rlccccc@{}}
+\toprule
+& & & \resultcols\\
+\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Spokes & Method & $\lambda$ & NRMSE & SSIM & NRMSE & SSIM\\\midrule
+\rows{tables/e2_128.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=.95\linewidth]{../results/64/e2_curves.png}
+\caption{E2 at $64\times64$: whole-image metrics against spokes, and the $\lambda$ sweep.}
+\label{fig:curves}
+\end{figure}
+
+\head{Gridding} loses little at $2\times$. At $4\times$ streaks appear across the whole image (Fig.~\ref{fig:e2}), and brain-only NRMSE roughly
+doubles, from 0.030 to 0.058.
+
+\head{CS} has lower NRMSE and higher SSIM than gridding in every case, at both matrix sizes. It removes the corner ring and
+the streaks. At $4\times$ it also visibly smooths the cortical texture.
+
+\head{Where the gain comes from.} At 25 spokes, whole-image NRMSE goes from 0.180 (gridding) to 0.084 with least squares
+alone, and to 0.060 with the wavelet term. Inside the brain, least squares is no better than gridding in NRMSE
+(0.063 against 0.058), and only the wavelet term brings it lower (0.052). So at $4\times$, iterative inversion mainly cleans
+the background, and sparsity is what helps inside the object.
+
+\head{Choice of $\lambda$.} The best values are small ($10^{-6}$ to $10^{-5}$ of $\lambda_{\max}$), as expected for noiseless data. All optima lie
+inside the sweep.
+
+\section{Discussion}
+\head{H1} (no DCF blurs; ramp and Pipe--Menon are both good and similar) is \textbf{mostly supported}. The DCF is the largest single
+effect in this study. The two DCFs give similar anatomy, but with default settings Pipe--Menon is measurably worse
+than the ramp and depends on its iteration count.
+
+\head{H2} (CS beats gridding, by more at $4\times$, with some smoothing) is \textbf{supported on the whole image}. The NRMSE gap at
+$64\times64$ grows from 0.107 at $2\times$ to 0.120 at $4\times$. Inside the brain the gap is small: 0.005 and 0.006 at $64\times64$, and at
+$128\times128$ it shrinks slightly, from 0.010 to 0.008. The brain-only SSIM gap does grow with undersampling at both sizes.
+
+\head{Limitations.}
+\begin{itemize}
+\item The data are noiseless and single-coil. Noise would favour larger $\lambda$ and would probably change the ranking of the methods.
+\item $\lambda$ is picked using the reference, so the CS values are best-case.
+\item The corner ring inflates the whole-image error of gridding. Twofold readout oversampling, standard on scanners, would remove most of it: on data resampled from the reference (not a new Bloch simulation), ramp gridding then scores NRMSE 0.032, 0.053 and 0.129 at 100, 50 and 25 spokes, instead of 0.136, 0.142 and 0.181. CS would still be ahead under undersampling, but by much less at $2\times$.
+\item RF pulses are treated as instantaneous, gradients are ideal, and there is one phantom and one slice.
+\item At $4\times$, running CS for 2000 instead of 300 iterations changes the image by 1.6\,\%. The least-squares control does depend on its iteration count, since it has no other regularisation.
+\end{itemize}
+
+\section{Conclusion}
+A complete radial MRI experiment can be assembled from PyPulseq, MRzero and SigPy with little code of our own.
+Density compensation is essential, and for uniform spokes the analytic ramp does better than Pipe--Menon with default settings. CS improves on
+gridding at every undersampling factor, but on noiseless data much of the improvement comes from iterative inversion
+rather than sparsity, and it is modest inside the brain. The signal must also reach steady state before
+acquisition: with the example's default, contrast drift hid much of the difference between methods.
+
+\begin{thebibliography}{9}\small\setlength{\itemsep}{1pt}
+\bibitem{lauterbur} P. C. Lauterbur, ``Image formation by induced local interactions: examples employing nuclear magnetic resonance,'' \textit{Nature}, 242:190--191, 1973.
+\bibitem{bloch} F. Bloch, ``Nuclear induction,'' \textit{Phys. Rev.}, 70:460--474, 1946.
+\bibitem{jackson} J. I. Jackson, C. H. Meyer, D. G. Nishimura, A. Macovski, ``Selection of a convolution function for Fourier inversion using gridding,'' \textit{IEEE Trans. Med. Imaging}, 10(3):473--478, 1991.
+\bibitem{pipe} J. G. Pipe and P. Menon, ``Sampling density compensation in MRI: rationale and an iterative numerical solution,'' \textit{Magn. Reson. Med.}, 41(1):179--186, 1999.
+\bibitem{lustig} M. Lustig, D. Donoho, J. M. Pauly, ``Sparse MRI: the application of compressed sensing for rapid MR imaging,'' \textit{Magn. Reson. Med.}, 58(6):1182--1195, 2007.
+\bibitem{sigpy} F. Ong and M. Lustig, ``SigPy: a Python package for high performance iterative reconstruction,'' \textit{Proc. ISMRM 27th Annual Meeting}, 2019, p.~4819.
+\bibitem{pypulseq} K. Ravi et al., ``PyPulseq: a Python package for MRI pulse sequence design,'' \textit{J. Open Source Softw.}, 4(42):1725, 2019.
+\bibitem{mrzero} A. Loktyushin et al., ``MRzero -- automated discovery of MRI sequences using supervised learning,'' \textit{Magn. Reson. Med.}, 86(2):803--815, 2021.
+\bibitem{pdg} J. Endres, S. Weinm\"uller, H. N. Dang, M. Zaiss, ``Phase distribution graphs for fast, differentiable, and spatially encoded Bloch simulations of arbitrary MRI sequences,'' \textit{Magn. Reson. Med.}, 2024.
+\end{thebibliography}
+
+\end{document}

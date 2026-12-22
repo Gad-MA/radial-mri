@@ -1,0 +1,24 @@
+{
+  "matrix": 64,
+  "spokes": [
+    100,
+    50,
+    25
+  ],
+  "fov_m": 0.256,
+  "flip_deg": 10.0,
+  "te_s": 0.008,
+  "tr_s": 0.02,
+  "n_dummy": 20,
+  "k0_drift": 0.339863121509552,
+  "orientation_code": 0,
+  "e2_dcf": "ramp",
+  "wavelet": "db4",
+  "lambda_fractions": [
+    1e-07,
+    1e-06,
+    1e-05,
+    0.0001,
+    0.001
+  ]
+}
